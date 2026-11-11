@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 
 namespace WhisperVoiceInput.Models;
 
@@ -59,4 +60,20 @@ public record AppSettings
 
     // In-memory log buffer capacity (not exposed in UI)
     public int LogBufferCapacity { get; init; } = 100;
+
+    // Akka includes constructor arguments in actor initialization exceptions.
+    // Keep diagnostic output limited to connection details and non-sensitive flags.
+    protected virtual bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append($"{nameof(ServerAddress)} = {ServerAddress}, ");
+        builder.Append($"{nameof(ApiKey)} = [REDACTED], ");
+        builder.Append($"{nameof(Model)} = {Model}, ");
+        builder.Append($"{nameof(Language)} = {Language}, ");
+        builder.Append($"{nameof(UseJsonTranscriptionResponse)} = {UseJsonTranscriptionResponse}, ");
+        builder.Append($"{nameof(PostProcessingEnabled)} = {PostProcessingEnabled}, ");
+        builder.Append($"{nameof(PostProcessingApiUrl)} = {PostProcessingApiUrl}, ");
+        builder.Append($"{nameof(PostProcessingModelName)} = {PostProcessingModelName}, ");
+        builder.Append($"{nameof(PostProcessingApiKey)} = [REDACTED]");
+        return true;
+    }
 }

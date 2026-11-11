@@ -54,6 +54,7 @@ public partial class App : Application
 
         _logger = new LoggerConfiguration()
             .MinimumLevel.Information()
+            .RedactSettings()
             .WriteTo.Sink(inMemorySink)
             .WriteTo.File(Path.Combine(logPath, "log-.txt"),
                 rollingInterval: RollingInterval.Day,
