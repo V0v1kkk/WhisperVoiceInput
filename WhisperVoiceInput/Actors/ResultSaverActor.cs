@@ -2,6 +2,7 @@ using Akka.Actor;
 using Serilog;
 using System;
 using System.Diagnostics;
+using System.Text;
 using System.Threading.Tasks;
 using WhisperVoiceInput.Abstractions;
 using WhisperVoiceInput.Messages;
@@ -97,13 +98,16 @@ public class ResultSaverActor : ReceiveActor
             process.StartInfo = new ProcessStartInfo
             {
                 FileName = "wl-copy",
-                Arguments = text,
                 RedirectStandardInput = true,
+                StandardInputEncoding = new UTF8Encoding(false),
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
 
             process.Start();
+            // Keep transcription content out of option parsing and preserve it verbatim.
+            await process.StandardInput.WriteAsync(text);
+            process.StandardInput.Close();
             await process.WaitForExitAsync();
                 
             if (process.ExitCode != 0)
