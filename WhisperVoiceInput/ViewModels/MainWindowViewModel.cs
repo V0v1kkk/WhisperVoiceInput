@@ -2,11 +2,13 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reactive;
+using System.Reactive.Disposables;
 using System.Reactive.Linq;
 using System.Threading.Tasks;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using ReactiveUI.Avalonia;
 using ReactiveUI;
 using ReactiveUI.SourceGenerators;
@@ -24,6 +26,8 @@ public partial class MainWindowViewModel : ReactiveValidationObject
     private readonly ILogger _logger;
     private readonly SettingsService _settingsService;
     private readonly SoundFlowAudioService? _audioService;
+    private readonly CompositeDisposable _subscriptions = new();
+    private bool _isApplyingSettings;
     private const string DefaultDeviceLabel = "System default";
     private const string UnavailableSuffix = " (Unavailable)";
 
@@ -68,13 +72,20 @@ public partial class MainWindowViewModel : ReactiveValidationObject
     [Reactive] public partial bool GlobalHotkeyEnabledInput { get; set; }
     [Reactive] public partial string GlobalHotkeyInput { get; set; } = string.Empty;
     
+    public PresetBarViewModel ConnectionPresetBar { get; }
+    public PresetBarViewModel PostProcessingPresetBar { get; }
+
     public ReactiveCommand<Unit, Unit> SelectFolderCommand { get; }
     public ReactiveCommand<Unit, Unit> SelectDatasetFileCommand { get; }
     public ReactiveCommand<Unit, Unit> RefreshCaptureDevicesCommand { get; }
     public ReactiveCommand<Unit, Unit> ClearGlobalHotkeyCommand { get; }
 
 #pragma warning disable CS8618, CS9264
-    public MainWindowViewModel() {} // For design-time data context
+    public MainWindowViewModel() // For design-time data context
+    {
+        ConnectionPresetBar = PresetBarViewModel.CreateDesignTime();
+        PostProcessingPresetBar = PresetBarViewModel.CreateDesignTime();
+    }
 #pragma warning restore CS8618, CS9264
     
     public MainWindowViewModel(ILogger logger, SettingsService settingsService, SoundFlowAudioService? audioService = null)
@@ -82,6 +93,56 @@ public partial class MainWindowViewModel : ReactiveValidationObject
         _logger = logger.ForContext<MainWindowViewModel>();
         _settingsService = settingsService;
         _audioService = audioService;
+
+        var settingsChanged = _settingsService.Settings.Select(_ => Unit.Default);
+
+        ConnectionPresetBar = new PresetBarViewModel(
+            () =>
+            {
+                var current = _settingsService.CurrentSettings;
+                var items = current.ConnectionPresets
+                    .Select(p => new PresetOption(p.Id, p.Name))
+                    .ToArray();
+                return (items, current.ActiveConnectionPresetId);
+            },
+            settingsChanged,
+            id => _settingsService.SelectConnectionPreset(id),
+            () =>
+            {
+                var created = _settingsService.CreateConnectionPreset();
+                return new PresetOption(created.Id, created.Name);
+            },
+            () =>
+            {
+                var created = _settingsService.DuplicateActiveConnectionPreset();
+                return new PresetOption(created.Id, created.Name);
+            },
+            (id, name) => _settingsService.RenameConnectionPreset(id, name),
+            id => _settingsService.DeleteConnectionPreset(id));
+
+        PostProcessingPresetBar = new PresetBarViewModel(
+            () =>
+            {
+                var current = _settingsService.CurrentSettings;
+                var items = current.PostProcessingPresets
+                    .Select(p => new PresetOption(p.Id, p.Name))
+                    .ToArray();
+                return (items, current.ActivePostProcessingPresetId);
+            },
+            settingsChanged,
+            id => _settingsService.SelectPostProcessingPreset(id),
+            () =>
+            {
+                var created = _settingsService.CreatePostProcessingPreset();
+                return new PresetOption(created.Id, created.Name);
+            },
+            () =>
+            {
+                var created = _settingsService.DuplicateActivePostProcessingPreset();
+                return new PresetOption(created.Id, created.Name);
+            },
+            (id, name) => _settingsService.RenamePostProcessingPreset(id, name),
+            id => _settingsService.DeletePostProcessingPreset(id));
         
         // Initialize input properties with current settings values
         ServerAddressInput = _settingsService.ServerAddress;
@@ -105,8 +166,8 @@ public partial class MainWindowViewModel : ReactiveValidationObject
         PostProcessingApiKeyInput = _settingsService.PostProcessingApiKey;
         PostProcessingPromptInput = _settingsService.PostProcessingPrompt;
 		// New dataset saving
-        DatasetSavingEnabledInput = _settingsService.DatasetSavingEnabled;
         DatasetFilePathInput = _settingsService.DatasetFilePath;
+        DatasetSavingEnabledInput = _settingsService.DatasetSavingEnabled;
 		// Timeouts (minutes; <=0 disabled)
 		RecordingTimeoutMinutesInput = _settingsService.RecordingTimeoutMinutes > 0 ? _settingsService.RecordingTimeoutMinutes : 1;
 		TranscribingTimeoutMinutesInput = _settingsService.TranscribingTimeoutMinutes > 0 ? _settingsService.TranscribingTimeoutMinutes : 1;
@@ -244,8 +305,16 @@ public partial class MainWindowViewModel : ReactiveValidationObject
                     if (!Directory.Exists(dir))
                         return new ValidationState(false, "Directory for dataset file does not exist");
 
-                    // Try open for append and close immediately
-                    using var _ = File.Open(state.path, FileMode.Append, FileAccess.Write, FileShare.Read);
+                    // Verify access without creating an empty dataset file on disk
+                    if (File.Exists(state.path))
+                    {
+                        using var _ = File.Open(state.path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
+                    }
+                    else
+                    {
+                        var probePath = Path.Combine(dir, $".dataset_probe_{Guid.NewGuid():N}.tmp");
+                        using var _ = File.Create(probePath, 1, FileOptions.DeleteOnClose);
+                    }
                 }
                 catch (UnauthorizedAccessException)
                 {
@@ -264,184 +333,108 @@ public partial class MainWindowViewModel : ReactiveValidationObject
 
     private void SetupSettingsSynchronization()
     {
-        // Subscribe to settings service changes to update input properties
-        _settingsService.WhenAnyValue(x => x.ServerAddress)
-            .Where(value => value != ServerAddressInput)
-            .Subscribe(value => ServerAddressInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.ApiKey)
-            .Where(value => value != ApiKeyInput)
-            .Subscribe(value => ApiKeyInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.Model)
-            .Where(value => value != ModelInput)
-            .Subscribe(value => ModelInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.Language)
-            .Where(value => value != LanguageInput)
-            .Subscribe(value => LanguageInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.Prompt)
-            .Where(value => value != PromptInput)
-            .Subscribe(value => PromptInput = value);
+        // Single atomic inbound subscription from SettingsService -> VM inputs
+        _subscriptions.Add(_settingsService.Settings
+            .Subscribe(settings =>
+            {
+                if (Application.Current is not null && !Dispatcher.UIThread.CheckAccess())
+                {
+                    Dispatcher.UIThread.Post(() => ApplySettingsToInputs(settings));
+                }
+                else
+                {
+                    ApplySettingsToInputs(settings);
+                }
+            }));
 
-        _settingsService.WhenAnyValue(x => x.UseJsonTranscriptionResponse)
-            .Where(value => value != UseJsonTranscriptionResponseInput)
-            .Subscribe(value => UseJsonTranscriptionResponseInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.SaveAudioFile)
-            .Where(value => value != SaveAudioFileInput)
-            .Subscribe(value => SaveAudioFileInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.AudioFilePath)
-            .Where(value => value != AudioFilePathInput)
-            .Subscribe(value => AudioFilePathInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.UseWavFormat)
-            .Where(value => value != UseWavFormatInput)
-            .Subscribe(value => UseWavFormatInput = value);
-
-        _settingsService.WhenAnyValue(x => x.KeepLastRecording)
-            .Where(value => value != KeepLastRecordingInput)
-            .Subscribe(value => KeepLastRecordingInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.PreferredCaptureDevice)
-            .Where(value => value != PreferredCaptureDeviceInput)
-            .Subscribe(value => PreferredCaptureDeviceInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.OutputType)
-            .Where(value => value != OutputTypeInput)
-            .Subscribe(value => OutputTypeInput = value);
-
-        _settingsService.WhenAnyValue(x => x.WaylandImeFallbackType)
-            .Where(value => value != WaylandImeFallbackTypeInput)
-            .Subscribe(value => WaylandImeFallbackTypeInput = value);
-
-        _settingsService.WhenAnyValue(x => x.WaylandImeAlwaysRunFallback)
-            .Where(value => value != WaylandImeAlwaysRunFallbackInput)
-            .Subscribe(value => WaylandImeAlwaysRunFallbackInput = value);
-
-        _settingsService.WhenAnyValue(x => x.PostProcessingEnabled)
-            .Where(value => value != PostProcessingEnabledInput)
-            .Subscribe(value => PostProcessingEnabledInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.PostProcessingApiUrl)
-            .Where(value => value != PostProcessingApiUrlInput)
-            .Subscribe(value => PostProcessingApiUrlInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.PostProcessingModelName)
-            .Where(value => value != PostProcessingModelNameInput)
-            .Subscribe(value => PostProcessingModelNameInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.PostProcessingApiKey)
-            .Where(value => value != PostProcessingApiKeyInput)
-            .Subscribe(value => PostProcessingApiKeyInput = value);
-            
-        _settingsService.WhenAnyValue(x => x.PostProcessingPrompt)
-            .Where(value => value != PostProcessingPromptInput)
-            .Subscribe(value => PostProcessingPromptInput = value);
-        
-        _settingsService.WhenAnyValue(x => x.DatasetSavingEnabled)
-            .Where(value => value != DatasetSavingEnabledInput)
-            .Subscribe(value => DatasetSavingEnabledInput = value);
-
-		_settingsService.WhenAnyValue(x => x.DatasetFilePath)
-            .Where(value => value != DatasetFilePathInput)
-            .Subscribe(value => DatasetFilePathInput = value);
-
-		// Map settings minutes -> enabled flags and minutes inputs
-		_settingsService.WhenAnyValue(x => x.RecordingTimeoutMinutes)
-			.Subscribe(value =>
-			{
-				var enabled = value > 0;
-				if (RecordingTimeoutEnabledInput != enabled) RecordingTimeoutEnabledInput = enabled;
-				if (enabled && RecordingTimeoutMinutesInput != value) RecordingTimeoutMinutesInput = value;
-			});
-
-		_settingsService.WhenAnyValue(x => x.TranscribingTimeoutMinutes)
-			.Subscribe(value =>
-			{
-				var enabled = value > 0;
-				if (TranscribingTimeoutEnabledInput != enabled) TranscribingTimeoutEnabledInput = enabled;
-				if (enabled && TranscribingTimeoutMinutesInput != value) TranscribingTimeoutMinutesInput = value;
-			});
-
-		_settingsService.WhenAnyValue(x => x.PostProcessingTimeoutMinutes)
-			.Subscribe(value =>
-			{
-				var enabled = value > 0;
-				if (PostProcessingTimeoutEnabledInput != enabled) PostProcessingTimeoutEnabledInput = enabled;
-				if (enabled && PostProcessingTimeoutMinutesInput != value) PostProcessingTimeoutMinutesInput = value;
-			});
-
-        _settingsService.WhenAnyValue(x => x.CompletionHookEnabled)
-            .Where(value => value != CompletionHookEnabledInput)
-            .Subscribe(value => CompletionHookEnabledInput = value);
-
-        _settingsService.WhenAnyValue(x => x.CompletionHookCommand)
-            .Where(value => value != CompletionHookCommandInput)
-            .Subscribe(value => CompletionHookCommandInput = value);
-
-        _settingsService.WhenAnyValue(x => x.GlobalHotkeyEnabled)
-            .Where(value => value != GlobalHotkeyEnabledInput)
-            .Subscribe(value => GlobalHotkeyEnabledInput = value);
-
-        _settingsService.WhenAnyValue(x => x.GlobalHotkey)
-            .Where(value => value != GlobalHotkeyInput)
-            .Subscribe(value => GlobalHotkeyInput = value);
-
-        // (Removed duplicate settings->VM minutes bindings; handled above with enabled sync)
-        
-        // Propagate input changes back to settings service
-        this.WhenAnyValue(x => x.ServerAddressInput)
+        // Propagate input changes back to settings service.
+        // Strict operator order: DistinctUntilChanged() MUST precede Where(_ => !_isApplyingSettings)
+        // so programmatic preset switches are recorded and manual edits back to a prior value are never swallowed.
+        _subscriptions.Add(this.WhenAnyValue(x => x.ServerAddressInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.ServerAddress = value);
-            
-        this.WhenAnyValue(x => x.ApiKeyInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.ApiKey = value);
-            
-        this.WhenAnyValue(x => x.ModelInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.Model = value);
-            
-        this.WhenAnyValue(x => x.LanguageInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.Language = value);
-            
-        this.WhenAnyValue(x => x.PromptInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.Prompt = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                ConnectionPresetBar.CommitPendingCreation();
+                _settingsService.ServerAddress = value;
+            }));
 
-        this.WhenAnyValue(x => x.UseJsonTranscriptionResponseInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.ApiKeyInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.UseJsonTranscriptionResponse = value);
-            
-        this.WhenAnyValue(x => x.SaveAudioFileInput)
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                ConnectionPresetBar.CommitPendingCreation();
+                _settingsService.ApiKey = value;
+            }));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.ModelInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.SaveAudioFile = value);
-            
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                ConnectionPresetBar.CommitPendingCreation();
+                _settingsService.Model = value;
+            }));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.LanguageInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                ConnectionPresetBar.CommitPendingCreation();
+                _settingsService.Language = value;
+            }));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.PromptInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                ConnectionPresetBar.CommitPendingCreation();
+                _settingsService.Prompt = value;
+            }));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.UseJsonTranscriptionResponseInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                ConnectionPresetBar.CommitPendingCreation();
+                _settingsService.UseJsonTranscriptionResponse = value;
+            }));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.SaveAudioFileInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.SaveAudioFile = value));
+
         // Only update audio file path when it's valid or save is disabled
-        this.WhenAnyValue(x => x.AudioFilePathInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.AudioFilePathInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
             .Where(_ => !this.GetErrors(nameof(AudioFilePathInput)).Cast<string>().Any() || !SaveAudioFileInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.AudioFilePath = value);
-            
-        this.WhenAnyValue(x => x.UseWavFormatInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.UseWavFormat = value);
+            .Subscribe(value => _settingsService.AudioFilePath = value));
 
-        this.WhenAnyValue(x => x.KeepLastRecordingInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.UseWavFormatInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.KeepLastRecording = value);
-            
-        this.WhenAnyValue(x => x.PreferredCaptureDeviceInput)
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.UseWavFormat = value));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.KeepLastRecordingInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.PreferredCaptureDevice = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.KeepLastRecording = value));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.PreferredCaptureDeviceInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.PreferredCaptureDevice = value));
 
         // Map selected item to stored preferred device (empty means system default)
-        this.WhenAnyValue(x => x.SelectedCaptureDeviceItem)
+        _subscriptions.Add(this.WhenAnyValue(x => x.SelectedCaptureDeviceItem)
             .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
             .Subscribe(selected =>
             {
                 if (string.Equals(selected, DefaultDeviceLabel, StringComparison.Ordinal))
@@ -453,117 +446,224 @@ public partial class MainWindowViewModel : ReactiveValidationObject
                     var clean = selected.Replace(UnavailableSuffix, string.Empty, StringComparison.Ordinal);
                     PreferredCaptureDeviceInput = clean;
                 }
-            });
-            
-        this.WhenAnyValue(x => x.OutputTypeInput)
+            }));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.OutputTypeInput)
             .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
             .Subscribe(value =>
             {
                 _settingsService.OutputType = value;
                 IsWaylandImeSelected = value == ResultOutputType.WaylandInputMethod;
-            });
+            }));
 
-        this.WhenAnyValue(x => x.WaylandImeFallbackTypeInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.WaylandImeFallbackTypeInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.WaylandImeFallbackType = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.WaylandImeFallbackType = value));
 
-        this.WhenAnyValue(x => x.WaylandImeAlwaysRunFallbackInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.WaylandImeAlwaysRunFallbackInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.WaylandImeAlwaysRunFallback = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.WaylandImeAlwaysRunFallback = value));
 
-        this.WhenAnyValue(x => x.PostProcessingEnabledInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingEnabledInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.PostProcessingEnabled = value);
-            
-        this.WhenAnyValue(x => x.PostProcessingApiUrlInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.PostProcessingApiUrl = value);
-            
-        this.WhenAnyValue(x => x.PostProcessingModelNameInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.PostProcessingModelName = value);
-            
-        this.WhenAnyValue(x => x.PostProcessingApiKeyInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.PostProcessingApiKey = value);
-            
-        this.WhenAnyValue(x => x.PostProcessingPromptInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.PostProcessingPrompt = value);
-        
-        this.WhenAnyValue(x => x.DatasetSavingEnabledInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.DatasetSavingEnabled = value);
-        
-		this.WhenAnyValue(x => x.DatasetFilePathInput)
-            .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.DatasetFilePath = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.PostProcessingEnabled = value));
 
-        this.WhenAnyValue(x => x.CompletionHookEnabledInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingApiUrlInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.CompletionHookEnabled = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                PostProcessingPresetBar.CommitPendingCreation();
+                _settingsService.PostProcessingApiUrl = value;
+            }));
 
-        this.WhenAnyValue(x => x.CompletionHookCommandInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingModelNameInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.CompletionHookCommand = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                PostProcessingPresetBar.CommitPendingCreation();
+                _settingsService.PostProcessingModelName = value;
+            }));
 
-        this.WhenAnyValue(x => x.GlobalHotkeyEnabledInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingApiKeyInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.GlobalHotkeyEnabled = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                PostProcessingPresetBar.CommitPendingCreation();
+                _settingsService.PostProcessingApiKey = value;
+            }));
 
-        this.WhenAnyValue(x => x.GlobalHotkeyInput)
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingPromptInput)
             .DistinctUntilChanged()
-            .Subscribe(value => _settingsService.GlobalHotkey = value);
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                PostProcessingPresetBar.CommitPendingCreation();
+                _settingsService.PostProcessingPrompt = value;
+            }));
 
-		// Timeouts: propagate VM -> settings with enable/disable mapping
-		this.WhenAnyValue(x => x.RecordingTimeoutEnabledInput)
-			.DistinctUntilChanged()
-			.Subscribe(enabled => OnTimeoutToggleChanged(
-				enabled,
-				() => RecordingTimeoutMinutesInput,
-				v => RecordingTimeoutMinutesInput = v,
-				v => _settingsService.RecordingTimeoutMinutes = v));
+        _subscriptions.Add(this.WhenAnyValue(x => x.DatasetSavingEnabledInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                PostProcessingPresetBar.CommitPendingCreation();
+                _settingsService.DatasetSavingEnabled = value;
+            }));
 
-		this.WhenAnyValue(x => x.TranscribingTimeoutEnabledInput)
-			.DistinctUntilChanged()
-			.Subscribe(enabled => OnTimeoutToggleChanged(
-				enabled,
-				() => TranscribingTimeoutMinutesInput,
-				v => TranscribingTimeoutMinutesInput = v,
-				v => _settingsService.TranscribingTimeoutMinutes = v));
+        _subscriptions.Add(this.WhenAnyValue(x => x.DatasetFilePathInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value =>
+            {
+                PostProcessingPresetBar.CommitPendingCreation();
+                _settingsService.DatasetFilePath = value;
+            }));
 
-		this.WhenAnyValue(x => x.PostProcessingTimeoutEnabledInput)
-			.DistinctUntilChanged()
-			.Subscribe(enabled => OnTimeoutToggleChanged(
-				enabled,
-				() => PostProcessingTimeoutMinutesInput,
-				v => PostProcessingTimeoutMinutesInput = v,
-				v => _settingsService.PostProcessingTimeoutMinutes = v));
+        _subscriptions.Add(this.WhenAnyValue(x => x.CompletionHookEnabledInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.CompletionHookEnabled = value));
 
-		this.WhenAnyValue(x => x.RecordingTimeoutMinutesInput)
-			.DistinctUntilChanged()
-			.Subscribe(value => OnTimeoutMinutesChanged(
-				value,
-				RecordingTimeoutEnabledInput,
-				v => RecordingTimeoutMinutesInput = v,
-				v => _settingsService.RecordingTimeoutMinutes = v));
+        _subscriptions.Add(this.WhenAnyValue(x => x.CompletionHookCommandInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.CompletionHookCommand = value));
 
-		this.WhenAnyValue(x => x.TranscribingTimeoutMinutesInput)
-			.DistinctUntilChanged()
-			.Subscribe(value => OnTimeoutMinutesChanged(
-				value,
-				TranscribingTimeoutEnabledInput,
-				v => TranscribingTimeoutMinutesInput = v,
-				v => _settingsService.TranscribingTimeoutMinutes = v));
+        _subscriptions.Add(this.WhenAnyValue(x => x.GlobalHotkeyEnabledInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.GlobalHotkeyEnabled = value));
 
-		this.WhenAnyValue(x => x.PostProcessingTimeoutMinutesInput)
-			.DistinctUntilChanged()
-			.Subscribe(value => OnTimeoutMinutesChanged(
-				value,
-				PostProcessingTimeoutEnabledInput,
-				v => PostProcessingTimeoutMinutesInput = v,
-				v => _settingsService.PostProcessingTimeoutMinutes = v));
-        // (Removed duplicate VM->settings minute propagation; handled by helpers above)
+        _subscriptions.Add(this.WhenAnyValue(x => x.GlobalHotkeyInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => _settingsService.GlobalHotkey = value));
+
+        // Timeouts: propagate VM -> settings with enable/disable mapping
+        _subscriptions.Add(this.WhenAnyValue(x => x.RecordingTimeoutEnabledInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(enabled => OnTimeoutToggleChanged(
+                enabled,
+                () => RecordingTimeoutMinutesInput,
+                v => RecordingTimeoutMinutesInput = v,
+                v => _settingsService.RecordingTimeoutMinutes = v)));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.TranscribingTimeoutEnabledInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(enabled => OnTimeoutToggleChanged(
+                enabled,
+                () => TranscribingTimeoutMinutesInput,
+                v => TranscribingTimeoutMinutesInput = v,
+                v => _settingsService.TranscribingTimeoutMinutes = v)));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingTimeoutEnabledInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(enabled => OnTimeoutToggleChanged(
+                enabled,
+                () => PostProcessingTimeoutMinutesInput,
+                v => PostProcessingTimeoutMinutesInput = v,
+                v => _settingsService.PostProcessingTimeoutMinutes = v)));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.RecordingTimeoutMinutesInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => OnTimeoutMinutesChanged(
+                value,
+                RecordingTimeoutEnabledInput,
+                v => RecordingTimeoutMinutesInput = v,
+                v => _settingsService.RecordingTimeoutMinutes = v)));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.TranscribingTimeoutMinutesInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => OnTimeoutMinutesChanged(
+                value,
+                TranscribingTimeoutEnabledInput,
+                v => TranscribingTimeoutMinutesInput = v,
+                v => _settingsService.TranscribingTimeoutMinutes = v)));
+
+        _subscriptions.Add(this.WhenAnyValue(x => x.PostProcessingTimeoutMinutesInput)
+            .DistinctUntilChanged()
+            .Where(_ => !_isApplyingSettings)
+            .Subscribe(value => OnTimeoutMinutesChanged(
+                value,
+                PostProcessingTimeoutEnabledInput,
+                v => PostProcessingTimeoutMinutesInput = v,
+                v => _settingsService.PostProcessingTimeoutMinutes = v)));
+    }
+
+    private void ApplySettingsToInputs(AppSettings s)
+    {
+        _isApplyingSettings = true;
+        try
+        {
+            if (ServerAddressInput != s.ServerAddress) ServerAddressInput = s.ServerAddress;
+            if (ApiKeyInput != s.ApiKey) ApiKeyInput = s.ApiKey;
+            if (ModelInput != s.Model) ModelInput = s.Model;
+            if (LanguageInput != s.Language) LanguageInput = s.Language;
+            if (PromptInput != s.Prompt) PromptInput = s.Prompt;
+            if (UseJsonTranscriptionResponseInput != s.UseJsonTranscriptionResponse) UseJsonTranscriptionResponseInput = s.UseJsonTranscriptionResponse;
+
+            if (SaveAudioFileInput != s.SaveAudioFile) SaveAudioFileInput = s.SaveAudioFile;
+            if (AudioFilePathInput != s.AudioFilePath) AudioFilePathInput = s.AudioFilePath;
+            if (UseWavFormatInput != s.UseWavFormat) UseWavFormatInput = s.UseWavFormat;
+            if (KeepLastRecordingInput != s.KeepLastRecording) KeepLastRecordingInput = s.KeepLastRecording;
+            if (PreferredCaptureDeviceInput != s.PreferredCaptureDevice) PreferredCaptureDeviceInput = s.PreferredCaptureDevice;
+            if (OutputTypeInput != s.OutputType) OutputTypeInput = s.OutputType;
+            var isWaylandIme = s.OutputType == ResultOutputType.WaylandInputMethod;
+            if (IsWaylandImeSelected != isWaylandIme) IsWaylandImeSelected = isWaylandIme;
+            if (WaylandImeFallbackTypeInput != s.WaylandImeFallbackType) WaylandImeFallbackTypeInput = s.WaylandImeFallbackType;
+            if (WaylandImeAlwaysRunFallbackInput != s.WaylandImeAlwaysRunFallback) WaylandImeAlwaysRunFallbackInput = s.WaylandImeAlwaysRunFallback;
+
+            if (PostProcessingEnabledInput != s.PostProcessingEnabled) PostProcessingEnabledInput = s.PostProcessingEnabled;
+            if (PostProcessingApiUrlInput != s.PostProcessingApiUrl) PostProcessingApiUrlInput = s.PostProcessingApiUrl;
+            if (PostProcessingModelNameInput != s.PostProcessingModelName) PostProcessingModelNameInput = s.PostProcessingModelName;
+            if (PostProcessingApiKeyInput != s.PostProcessingApiKey) PostProcessingApiKeyInput = s.PostProcessingApiKey;
+            if (PostProcessingPromptInput != s.PostProcessingPrompt) PostProcessingPromptInput = s.PostProcessingPrompt;
+
+            // Update dataset fields in safe order so validation never evaluates (true, oldPath)
+            if (!s.DatasetSavingEnabled)
+            {
+                if (DatasetSavingEnabledInput) DatasetSavingEnabledInput = false;
+                if (DatasetFilePathInput != s.DatasetFilePath) DatasetFilePathInput = s.DatasetFilePath;
+            }
+            else
+            {
+                if (DatasetFilePathInput != s.DatasetFilePath) DatasetFilePathInput = s.DatasetFilePath;
+                if (!DatasetSavingEnabledInput) DatasetSavingEnabledInput = true;
+            }
+
+            var recTimeoutEnabled = s.RecordingTimeoutMinutes > 0;
+            if (RecordingTimeoutEnabledInput != recTimeoutEnabled) RecordingTimeoutEnabledInput = recTimeoutEnabled;
+            if (recTimeoutEnabled && RecordingTimeoutMinutesInput != s.RecordingTimeoutMinutes) RecordingTimeoutMinutesInput = s.RecordingTimeoutMinutes;
+
+            var transTimeoutEnabled = s.TranscribingTimeoutMinutes > 0;
+            if (TranscribingTimeoutEnabledInput != transTimeoutEnabled) TranscribingTimeoutEnabledInput = transTimeoutEnabled;
+            if (transTimeoutEnabled && TranscribingTimeoutMinutesInput != s.TranscribingTimeoutMinutes) TranscribingTimeoutMinutesInput = s.TranscribingTimeoutMinutes;
+
+            var ppTimeoutEnabled = s.PostProcessingTimeoutMinutes > 0;
+            if (PostProcessingTimeoutEnabledInput != ppTimeoutEnabled) PostProcessingTimeoutEnabledInput = ppTimeoutEnabled;
+            if (ppTimeoutEnabled && PostProcessingTimeoutMinutesInput != s.PostProcessingTimeoutMinutes) PostProcessingTimeoutMinutesInput = s.PostProcessingTimeoutMinutes;
+
+            if (CompletionHookEnabledInput != s.CompletionHookEnabled) CompletionHookEnabledInput = s.CompletionHookEnabled;
+            if (CompletionHookCommandInput != s.CompletionHookCommand) CompletionHookCommandInput = s.CompletionHookCommand;
+            if (GlobalHotkeyEnabledInput != s.GlobalHotkeyEnabled) GlobalHotkeyEnabledInput = s.GlobalHotkeyEnabled;
+            if (GlobalHotkeyInput != s.GlobalHotkey) GlobalHotkeyInput = s.GlobalHotkey;
+        }
+        finally
+        {
+            _isApplyingSettings = false;
+        }
     }
 
     private static int ClampTimeout(int value) => value < 1 ? 1 : value;
@@ -761,9 +861,13 @@ public partial class MainWindowViewModel : ReactiveValidationObject
     {
         if (disposing)
         {
+            _subscriptions.Dispose();
+            ConnectionPresetBar?.Dispose();
+            PostProcessingPresetBar?.Dispose();
             SelectFolderCommand?.Dispose();
             SelectDatasetFileCommand?.Dispose();
             RefreshCaptureDevicesCommand?.Dispose();
+            ClearGlobalHotkeyCommand?.Dispose();
         }
         base.Dispose(disposing);
     }

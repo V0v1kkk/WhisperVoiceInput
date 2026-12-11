@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Reactive;
 using System.Reactive.Linq;
 using Avalonia;
@@ -7,6 +9,7 @@ using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using ReactiveUI.Avalonia;
 using ReactiveUI;
 using Serilog;
@@ -14,6 +17,7 @@ using WhisperVoiceInput.Abstractions;
 using WhisperVoiceInput.Actors;
 using WhisperVoiceInput.Extensions;
 using WhisperVoiceInput.Messages;
+using WhisperVoiceInput.Models;
 using WhisperVoiceInput.Views;
 // ReSharper disable ExplicitCallerInfoArgument
 
@@ -39,6 +43,8 @@ public class ApplicationViewModel : ViewModelBase
     private readonly IClipboardService _clipboardService;
     private readonly IGlobalHotkeyService _hotkeyService;
     private readonly ILogBufferService _logBufferService;
+    private readonly ISettingsService? _settingsService;
+    private readonly NativeMenuItem _enablePostProcessingMenuItem;
     
     // Windows
     private Window? _settingsWindow;
@@ -49,6 +55,13 @@ public class ApplicationViewModel : ViewModelBase
     private AppState _lastAppState = AppState.Idle;
     private bool _isReprocessAvailable;
     private string _reprocessHeader = "Reprocess";
+    private string _connectionMenuHeader = "Connection Preset";
+    private string _postProcessingMenuHeader = "Post-Processing Preset";
+    private PresetOption[] _renderedConnectionOptions = Array.Empty<PresetOption>();
+    private PresetOption[] _renderedPostProcessingOptions = Array.Empty<PresetOption>();
+    private string _activeConnectionPresetId = string.Empty;
+    private string _activePostProcessingPresetId = string.Empty;
+    private bool _isUpdatingMenus;
     
     // Observable properties
     private readonly ObservableAsPropertyHelper<WindowIcon> _icon;
@@ -56,10 +69,25 @@ public class ApplicationViewModel : ViewModelBase
     
     // Timer subscription for state transitions
     private IDisposable? _stateTransitionSubscription;
+    private IDisposable? _settingsSubscription;
     
     // Public properties
     public WindowIcon Icon => _icon.Value;
     public string TooltipText => _tooltipText.Value;
+    public NativeMenu ConnectionPresetsMenu { get; } = new();
+    public NativeMenu PostProcessingPresetsMenu { get; } = new();
+
+    public string ConnectionMenuHeader
+    {
+        get => _connectionMenuHeader;
+        private set => this.RaiseAndSetIfChanged(ref _connectionMenuHeader, value);
+    }
+
+    public string PostProcessingMenuHeader
+    {
+        get => _postProcessingMenuHeader;
+        private set => this.RaiseAndSetIfChanged(ref _postProcessingMenuHeader, value);
+    }
     
     public TrayIconState TrayIconState
     {
@@ -106,7 +134,8 @@ public class ApplicationViewModel : ViewModelBase
         IStateObservableFactory stateObservableFactory,
         IClipboardService clipboardService, 
         IGlobalHotkeyService globalHotkeyService,
-        ILogBufferService logBufferService)
+        ILogBufferService logBufferService,
+        ISettingsService? settingsService = null)
     {
         _lifetime = lifetime;
         _logger = logger.ForContext<ApplicationViewModel>();
@@ -117,6 +146,14 @@ public class ApplicationViewModel : ViewModelBase
         _clipboardService = clipboardService;
         _hotkeyService = globalHotkeyService;
         _logBufferService = logBufferService;
+        _settingsService = settingsService;
+
+        _enablePostProcessingMenuItem = new NativeMenuItem("Enable Post-Processing")
+        {
+            ToggleType = MenuItemToggleType.CheckBox,
+            IsChecked = false
+        };
+        _enablePostProcessingMenuItem.Click += OnEnablePostProcessingMenuItemClick;
 
         InitializeGlobalHotkey();
         
@@ -192,6 +229,20 @@ public class ApplicationViewModel : ViewModelBase
         ExitCommand = ReactiveCommand.Create(ExitApplication);
         ToggleRecordingCommand = ReactiveCommand.Create(() => _recordingToggler.ToggleRecording());
 
+        if (_settingsService != null)
+        {
+            if (_settingsService.CurrentSettings != null && Dispatcher.UIThread.CheckAccess())
+            {
+                SyncPresetMenus(_settingsService.CurrentSettings);
+            }
+
+            if (_settingsService.Settings != null)
+            {
+                _settingsSubscription = _settingsService.Settings
+                    .ObserveOn(AvaloniaScheduler.Instance)
+                    .Subscribe(SyncPresetMenus);
+            }
+        }
     }
 
     private void ToggleSettingsWindow()
@@ -450,9 +501,204 @@ public class ApplicationViewModel : ViewModelBase
         }
     }
     
+    private void SyncPresetMenus(AppSettings? settings)
+    {
+        if (settings == null || _settingsService == null)
+            return;
+
+        _isUpdatingMenus = true;
+        try
+        {
+            var connPresets = (IReadOnlyList<ConnectionPreset>?)settings.ConnectionPresets ?? Array.Empty<ConnectionPreset>();
+            var connOptions = connPresets.Select(p => new PresetOption(p.Id, p.Name)).ToArray();
+            var activeConnId = settings.ActiveConnectionPresetId ?? string.Empty;
+            var activeConn = connPresets.FirstOrDefault(p => p.Id == activeConnId)
+                ?? connPresets.FirstOrDefault();
+
+            _activeConnectionPresetId = activeConn?.Id ?? activeConnId;
+            ConnectionMenuHeader = activeConn != null
+                ? $"Connection: {TruncatePresetName(activeConn.Name ?? string.Empty)}"
+                : "Connection Preset";
+
+            SyncRadioPresetMenu(
+                ConnectionPresetsMenu,
+                connOptions,
+                ref _renderedConnectionOptions,
+                _activeConnectionPresetId,
+                radioStartIndex: 0,
+                id => _settingsService.SelectConnectionPreset(id),
+                () => _activeConnectionPresetId);
+
+            var ppPresets = (IReadOnlyList<PostProcessingPreset>?)settings.PostProcessingPresets ?? Array.Empty<PostProcessingPreset>();
+            var ppOptions = ppPresets.Select(p => new PresetOption(p.Id, p.Name)).ToArray();
+            var activePpId = settings.ActivePostProcessingPresetId ?? string.Empty;
+            var activePp = ppPresets.FirstOrDefault(p => p.Id == activePpId)
+                ?? ppPresets.FirstOrDefault();
+
+            _activePostProcessingPresetId = activePp?.Id ?? activePpId;
+            if (activePp != null)
+            {
+                var truncated = TruncatePresetName(activePp.Name ?? string.Empty);
+                PostProcessingMenuHeader = settings.PostProcessingEnabled
+                    ? $"Post-Processing: {truncated}"
+                    : $"Post-Processing (Off): {truncated}";
+            }
+            else
+            {
+                PostProcessingMenuHeader = settings.PostProcessingEnabled
+                    ? "Post-Processing Preset"
+                    : "Post-Processing Preset (Off)";
+            }
+
+            if (_enablePostProcessingMenuItem.IsChecked != settings.PostProcessingEnabled)
+            {
+                _enablePostProcessingMenuItem.IsChecked = settings.PostProcessingEnabled;
+            }
+
+            SyncRadioPresetMenu(
+                PostProcessingPresetsMenu,
+                ppOptions,
+                ref _renderedPostProcessingOptions,
+                _activePostProcessingPresetId,
+                radioStartIndex: 2,
+                id => _settingsService.SelectPostProcessingPreset(id),
+                () => _activePostProcessingPresetId,
+                () =>
+                {
+                    PostProcessingPresetsMenu.Items.Add(_enablePostProcessingMenuItem);
+                    PostProcessingPresetsMenu.Items.Add(new NativeMenuItemSeparator());
+                });
+        }
+        finally
+        {
+            _isUpdatingMenus = false;
+        }
+    }
+
+    private void SyncRadioPresetMenu(
+        NativeMenu menu,
+        PresetOption[] newOptions,
+        ref PresetOption[] renderedOptions,
+        string activeId,
+        int radioStartIndex,
+        Func<string, bool> onSelectPreset,
+        Func<string> getActiveId,
+        Action? addPrefixItems = null)
+    {
+        var needsRebuild = !newOptions.SequenceEqual(renderedOptions) ||
+                           menu.Items.Count != radioStartIndex + newOptions.Length;
+
+        if (needsRebuild)
+        {
+            menu.Items.Clear();
+            addPrefixItems?.Invoke();
+
+            foreach (var option in newOptions)
+            {
+                menu.Items.Add(CreatePresetMenuItem(option, option.Id == activeId, menu, onSelectPreset, getActiveId));
+            }
+
+            renderedOptions = newOptions;
+            return;
+        }
+
+        for (var i = 0; i < newOptions.Length; i++)
+        {
+            if (menu.Items[radioStartIndex + i] is NativeMenuItem item)
+            {
+                var shouldBeChecked = newOptions[i].Id == activeId;
+                if (item.IsChecked != shouldBeChecked)
+                {
+                    item.IsChecked = shouldBeChecked;
+                }
+            }
+        }
+    }
+
+    private NativeMenuItem CreatePresetMenuItem(
+        PresetOption option,
+        bool isChecked,
+        NativeMenu menu,
+        Func<string, bool> onSelectPreset,
+        Func<string> getActiveId)
+    {
+        var menuItem = new NativeMenuItem(option.Name)
+        {
+            ToggleType = MenuItemToggleType.Radio,
+            IsChecked = isChecked,
+            CommandParameter = option.Id
+        };
+
+        menuItem.Click += (sender, _) =>
+        {
+            if (_isUpdatingMenus || _settingsService == null)
+                return;
+
+            if (onSelectPreset(option.Id))
+                return;
+
+            // Re-assert radio state when clicking an already-active item so
+            // native menu backends (e.g. DBusMenu/GTK) don't clear the indicator.
+            ReassertRadioSelection(menu, sender as NativeMenuItem, getActiveId());
+        };
+
+        return menuItem;
+    }
+
+    private static void ReassertRadioSelection(NativeMenu menu, NativeMenuItem? clickedItem, string activeId)
+    {
+        NativeMenuItem? targetItem = null;
+        if (!string.IsNullOrEmpty(activeId))
+        {
+            targetItem = menu.Items
+                .OfType<NativeMenuItem>()
+                .FirstOrDefault(i => i.ToggleType == MenuItemToggleType.Radio && Equals(i.CommandParameter, activeId));
+        }
+
+        targetItem ??= clickedItem;
+
+        foreach (var candidate in menu.Items.OfType<NativeMenuItem>())
+        {
+            if (candidate.ToggleType != MenuItemToggleType.Radio)
+                continue;
+
+            if (ReferenceEquals(candidate, targetItem))
+            {
+                if (candidate.IsChecked)
+                {
+                    candidate.IsChecked = false;
+                }
+                candidate.IsChecked = true;
+            }
+            else if (candidate.IsChecked)
+            {
+                candidate.IsChecked = false;
+            }
+        }
+    }
+
+    private void OnEnablePostProcessingMenuItemClick(object? sender, EventArgs e)
+    {
+        if (_isUpdatingMenus || _settingsService == null)
+            return;
+
+        _settingsService.PostProcessingEnabled = !_settingsService.PostProcessingEnabled;
+    }
+
+    private static string TruncatePresetName(string name, int maxLen = 24)
+    {
+        if (name.Length <= maxLen)
+            return name;
+
+        return name[..(maxLen - 1)].TrimEnd() + "…";
+    }
+
     public override void Dispose()
     {
         base.Dispose();
+        _enablePostProcessingMenuItem.Click -= OnEnablePostProcessingMenuItemClick;
+        _settingsSubscription?.Dispose();
+        _settingsSubscription = null;
         _stateTransitionSubscription?.Dispose();
         _icon.Dispose();
         _tooltipText.Dispose();

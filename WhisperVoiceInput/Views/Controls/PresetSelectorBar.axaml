@@ -1,0 +1,91 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:WhisperVoiceInput.ViewModels"
+             xmlns:models="using:WhisperVoiceInput.Models"
+             x:Class="WhisperVoiceInput.Views.Controls.PresetSelectorBar"
+             x:DataType="vm:PresetBarViewModel">
+    <StackPanel>
+        <TextBlock Text="Preset" Classes="SectionTitle"/>
+        <TextBlock Text="Edits auto-save to the selected preset. Use Copy before experimenting."
+                   Classes="Description"/>
+
+        <!-- Browse Mode -->
+        <Grid ColumnDefinitions="*,Auto,Auto,Auto"
+              IsVisible="{Binding IsBrowseMode}">
+            <ComboBox Grid.Column="0"
+                      MinWidth="0"
+                      HorizontalAlignment="Stretch"
+                      ItemsSource="{Binding Presets}"
+                      SelectedItem="{Binding SelectedPreset, Mode=TwoWay}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="models:PresetOption">
+                        <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis"/>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+            <Button Grid.Column="1"
+                    Content="New"
+                    Classes="Dependent"
+                    Command="{Binding NewPresetCommand}"/>
+            <Button Grid.Column="2"
+                    Content="Copy"
+                    Classes="Dependent"
+                    Command="{Binding CopyPresetCommand}"/>
+            <Button Grid.Column="3"
+                    Content="⋯"
+                    Classes="Dependent"
+                    ToolTip.Tip="More preset actions">
+                <Button.Flyout>
+                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuItem Header="Rename" Command="{Binding BeginRenameCommand}"/>
+                        <MenuItem Header="Delete…"
+                                  Command="{Binding RequestDeleteCommand}"
+                                  IsEnabled="{Binding CanDelete}"/>
+                    </MenuFlyout>
+                </Button.Flyout>
+            </Button>
+        </Grid>
+
+        <!-- Inline Rename Mode -->
+        <StackPanel Spacing="4"
+                    IsVisible="{Binding IsRenameMode}">
+            <Grid ColumnDefinitions="*,Auto,Auto">
+                <TextBox x:Name="RenameTextBox"
+                         Grid.Column="0"
+                         Text="{Binding EditNameInput, Mode=TwoWay}"
+                         MaxLength="80"
+                         PlaceholderText="Preset name"/>
+                <Button Grid.Column="1"
+                        Content="OK"
+                        Classes="Dependent"
+                        Command="{Binding ConfirmRenameCommand}"/>
+                <Button Grid.Column="2"
+                        Content="Cancel"
+                        Classes="Dependent"
+                        Command="{Binding CancelRenameCommand}"/>
+            </Grid>
+            <TextBlock Text="{Binding RenameErrorMessage}"
+                       IsVisible="{Binding HasRenameError}"
+                       FontSize="12"
+                       Foreground="#E57373"/>
+        </StackPanel>
+
+        <!-- Inline Delete Confirmation Mode -->
+        <Grid ColumnDefinitions="*,Auto,Auto"
+              IsVisible="{Binding IsConfirmDeleteMode}">
+            <TextBlock Grid.Column="0"
+                       Text="{Binding DeleteConfirmationText}"
+                       VerticalAlignment="Center"
+                       FontWeight="SemiBold"
+                       TextTrimming="CharacterEllipsis"/>
+            <Button Grid.Column="1"
+                    Content="Delete"
+                    Classes="Dependent"
+                    Command="{Binding ConfirmDeleteCommand}"/>
+            <Button Grid.Column="2"
+                    Content="Cancel"
+                    Classes="Dependent"
+                    Command="{Binding CancelDeleteCommand}"/>
+        </Grid>
+    </StackPanel>
+</UserControl>

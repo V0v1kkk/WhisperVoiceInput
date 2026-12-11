@@ -139,12 +139,15 @@ public partial class App : Application
                 _actorSystemManager as IStateObservableFactory,
                 _clipboardService as IClipboardService,
                 _globalHotkeyService as IGlobalHotkeyService,
-                (_inMemoryLogBuffer as ILogBufferService)!);
+                (_inMemoryLogBuffer as ILogBufferService)!,
+                _settingsService);
             DataContext = applicationViewModel;
             
             desktop.Exit += (_, _) =>
             {
                 _logger?.Information("Application shutting down");
+                applicationViewModel.Dispose();
+                _mainWindowViewModel?.Dispose();
                 _globalHotkeyService?.Dispose();
                 _actorSystemManager?.Dispose();
                 _audioService?.Dispose();

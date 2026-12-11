@@ -38,6 +38,13 @@
                             Command="{Binding ReprocessCommand}"/>
                         <NativeMenuItemSeparator/>
                         <NativeMenuItem
+                            Header="{Binding ConnectionMenuHeader}"
+                            Menu="{Binding ConnectionPresetsMenu}"/>
+                        <NativeMenuItem
+                            Header="{Binding PostProcessingMenuHeader}"
+                            Menu="{Binding PostProcessingPresetsMenu}"/>
+                        <NativeMenuItemSeparator/>
+                        <NativeMenuItem
                             Header="Settings"
                             Icon="/Assets/settings.png"
                             Command="{Binding ShowSettingsCommand}">

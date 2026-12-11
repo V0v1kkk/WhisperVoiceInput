@@ -151,6 +151,7 @@
             <!-- Connection Settings -->
             <HeaderedContentControl Header="Connection Settings">
                 <StackPanel Classes="Section">
+                    <viewsCtrls:PresetSelectorBar DataContext="{Binding ConnectionPresetBar}"/>
                     
                     <!-- Server Address -->
                     <StackPanel>
@@ -363,10 +364,13 @@
                     <StackPanel>
                         <TextBlock Text="Enable Post-Processing"
                                  Classes="SectionTitle"/>
-                        <TextBlock Text="Use an AI model to improve and format the transcribed text."
+                        <TextBlock Text="Global switch across all presets. Use an AI model to improve and format the transcribed text."
                                  Classes="Description"/>
                         <ToggleSwitch IsChecked="{Binding PostProcessingEnabledInput}"/>
                     </StackPanel>
+
+                    <Separator Margin="0,2"/>
+                    <viewsCtrls:PresetSelectorBar DataContext="{Binding PostProcessingPresetBar}"/>
 
                     <!-- Dataset saving controls -->
                     <StackPanel Spacing="6" IsEnabled="{Binding PostProcessingEnabledInput}">

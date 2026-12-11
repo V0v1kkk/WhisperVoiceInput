@@ -16,6 +16,17 @@ Supported output methods you can find down below.
 Feel free to fork the project and make it compatible with your needs.
 PRs are welcome.
 
+## What's new - Connection & Post-Processing Presets (December 2026)
+
+Added two independent preset systems for quickly switching between transcription providers/models and LLM post-processing pipelines:
+
+- **Connection Presets**: Switch Server Address, API Key, Model, Language, Prompt, and JSON response mode together as a single unit
+- **Post-Processing Presets**: Switch LLM API URL, Model Name, API Key, Post-Processing Prompt, and Dataset Saving settings (enabled flag + file path) together, while keeping the master **Enable Post-Processing** toggle global
+- **Settings UI**: Compact Wayland-friendly preset bar (`ComboBox`, `New`, `Copy`, and `⋯` menu with inline `Rename` and inline `Delete…` confirmation), live auto-save to the active preset, and automatic `Esc` rollback for unconfirmed `New`/`Copy` drafts
+- **System Tray Quick-Switch**: Submenus show the active preset name directly in the tray header (`Connection: <Name>`, `Post-Processing: <Name>`), support radio switching synced live with the Settings window, and include an `Enable Post-Processing` checkbox right in the tray menu
+- **Automatic Migration & Security**: Existing `settings.json` files migrate automatically into `"Default"` presets with a one-time `settings.json.pre-presets.bak` backup, atomic writes preserving `0600` Unix permissions, and API key/prompt redaction in diagnostics and logs
+- **CLI & Agent Automation**: Bundled zero-dependency F# script [`scripts/presets.fsx`](scripts/presets.fsx) and guide [`docs/presets-automation.md`](docs/presets-automation.md) for safe scripted/batch preset management without exposing API keys
+
 ## What's new - Avalonia 12.1.0 & native Wayland (July 2026)
 
 Migrated from Avalonia 11.2.4 to **Avalonia 12.1.0** with native Wayland backend support:
@@ -78,11 +89,10 @@ Key changes:
   - None (skip output; useful when a completion hook handles the result)
 - System Tray Integration: Monitor recording status with color-coded tray icon
 - Unix Socket Control: Control the application via command line scripts
-- Configurable Settings:
-  - API endpoint and key
-  - Whisper model selection
-  - Language preference
-  - Custom prompts for better recognition
+- Configurable Settings & Presets:
+  - Independent **Connection Presets** (API endpoint, key, model, language, prompt, JSON response mode) and **Post-Processing Presets** (LLM URL, model, key, prompt, per-preset dataset file)
+  - Quick preset switching and Post-Processing toggle directly from the System Tray menu
+  - Scriptable CLI/batch preset management via [`scripts/presets.fsx`](scripts/presets.fsx) (see [`docs/presets-automation.md`](docs/presets-automation.md))
 - Optional Post‑Processing: Improve text with an LLM via Microsoft.Extensions.AI
 - Optional Dataset Saving (for ML datasets): Append original and processed pairs when post‑processing is enabled (see Configuration → Dataset Saving)
 - Completion Hook (optional): Run an arbitrary shell command after transcription/post‑processing succeeds (see Configuration → Completion Hook)
@@ -162,6 +172,16 @@ On first run, the application creates a configuration directory at:
 ~/.config/WhisperVoiceInput/ (Linux/macOS)
 %APPDATA%\WhisperVoiceInput\ (Windows)
 ```
+
+### Presets (Connection & Post-Processing)
+
+Both **Connection Settings** and **Post-Processing Settings** include an independent **Preset** selector bar:
+
+- **Live Auto-Save**: Edits immediately update the currently selected preset. Click **Copy** before experimenting to keep your working preset intact.
+- **Inline Actions (Wayland-friendly)**: Use **New** or **Copy** to create/duplicate a preset (press `Enter` to confirm the name, or `Esc` immediately to discard an unconfirmed draft). Open **⋯** for inline **Rename** and inline **Delete…** confirmation (at least one preset always remains).
+- **Tray Menu**: Switch Connection or Post-Processing presets—and toggle **Enable Post-Processing**—directly from the system tray submenus.
+- **Migration**: Existing `settings.json` files are automatically migrated into `"Default"` presets on first launch, saving a one-time backup at `settings.json.pre-presets.bak`.
+- **CLI / Batch Automation**: Use `dotnet fsi scripts/presets.fsx` to list, clone (inheriting API keys safely via `--from`), update, or batch-apply presets from JSON. See [`docs/presets-automation.md`](docs/presets-automation.md).
 
 ### API Configuration
 

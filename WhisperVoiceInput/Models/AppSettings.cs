@@ -61,6 +61,12 @@ public record AppSettings
     // In-memory log buffer capacity (not exposed in UI)
     public int LogBufferCapacity { get; init; } = 100;
 
+    // Presets
+    public EquatableList<ConnectionPreset> ConnectionPresets { get; init; } = EquatableList<ConnectionPreset>.Empty;
+    public string ActiveConnectionPresetId { get; init; } = string.Empty;
+    public EquatableList<PostProcessingPreset> PostProcessingPresets { get; init; } = EquatableList<PostProcessingPreset>.Empty;
+    public string ActivePostProcessingPresetId { get; init; } = string.Empty;
+
     // Akka includes constructor arguments in actor initialization exceptions.
     // Keep diagnostic output limited to connection details and non-sensitive flags.
     protected virtual bool PrintMembers(StringBuilder builder)
