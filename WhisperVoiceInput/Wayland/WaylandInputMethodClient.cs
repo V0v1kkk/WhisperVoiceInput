@@ -1,6 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Text.Unicode;
 using System.Threading;
 using System.Threading.Tasks;
 using Serilog;
@@ -19,6 +19,7 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
     private volatile bool _disposed;
     private volatile bool _shouldReconnect;
     private uint _serial;
+    private uint _activationId;
 
     // Pending commit request
     private string? _pendingText;
@@ -127,24 +128,21 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
 
     public Task<bool> CommitTextAsync(string text)
     {
-        if (!_isAvailable)
-        {
-            _logger.Warning("Wayland IME not available, cannot commit text");
-            return Task.FromResult(false);
-        }
-
-        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-
         lock (_lock)
         {
+            if (!_isAvailable)
+            {
+                _logger.Warning("Wayland IME not available, cannot commit text");
+                return Task.FromResult(false);
+            }
+
             // If there's already a pending request, fail it
             _pendingTcs?.TrySetResult(false);
 
             _pendingText = text;
-            _pendingTcs = tcs;
+            _pendingTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            return _pendingTcs.Task;
         }
-
-        return tcs.Task;
     }
 
     public void Dispose()
@@ -177,6 +175,7 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
 
                 _isAvailable = false;
                 _isActive = false;
+                FailPending("IME disconnected");
                 CleanupNativeResources();
 
                 if (ct.IsCancellationRequested) break;
@@ -218,19 +217,24 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
     {
         while (!ct.IsCancellationRequested && !_shouldReconnect)
         {
-            var ret = _lib!.DisplayRoundtrip(_display);
-            if (ret < 0)
-            {
-                var err = _lib.DisplayGetError(_display);
-                _logger.Error("Wayland display roundtrip error: errno={Errno}", err);
-                return;
-            }
+            if (!TryRoundtrip()) return;
 
-            TryProcessPendingCommit();
+            TryProcessPendingCommit(ct);
+            if (_shouldReconnect) return;
 
             try { ct.WaitHandle.WaitOne(100); }
             catch (ObjectDisposedException) { return; }
         }
+    }
+
+    private bool TryRoundtrip()
+    {
+        if (_lib!.DisplayRoundtrip(_display) >= 0) return !_shouldReconnect;
+
+        _isAvailable = false;
+        _shouldReconnect = true;
+        _logger.Error("Wayland display roundtrip error: errno={Errno}", _lib.DisplayGetError(_display));
+        return false;
     }
 
     private unsafe ConnectResult TryConnect()
@@ -400,6 +404,7 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
     {
         _activateCb = new NoArgsCallback((_, _) =>
         {
+            _activationId++;
             _isActive = true;
             _logger.Debug("Wayland IME: text field activated");
         });
@@ -439,7 +444,7 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
         _lib!.ProxyAddListener(_imProxy, _imListenerHandle.AddrOfPinnedObject(), IntPtr.Zero);
     }
 
-    private unsafe void TryProcessPendingCommit()
+    private void TryProcessPendingCommit(CancellationToken ct)
     {
         string? text;
         TaskCompletionSource<bool>? tcs;
@@ -462,30 +467,55 @@ public sealed class WaylandInputMethodClient : IWaylandInputMethodClient
 
         try
         {
-            // commit_string(text) — opcode 0
-            var utf8 = Encoding.UTF8.GetBytes(text + "\0");
-            fixed (byte* p = utf8)
-            {
-                var a = stackalloc WlArgument[1];
-                a[0].s = (IntPtr)p;
-                _lib!.ProxyMarshalArray(_imProxy, 0, a);
-            }
+            // A roundtrip can dispatch both deactivate and activate before returning.
+            var activationId = _activationId;
+            var success = TryCommitChunks(text, chunk =>
+                !ct.IsCancellationRequested && _isActive && _activationId == activationId && TryCommitChunk(chunk));
 
-            // commit(serial) — opcode 3
-            var b = stackalloc WlArgument[1];
-            b[0].u = _serial;
-            _lib!.ProxyMarshalArray(_imProxy, 3, b);
-
-            _lib.DisplayFlush(_display);
-
-            _logger.Information("Text committed via Wayland IME ({Length} chars)", text.Length);
-            tcs.TrySetResult(true);
+            if (success)
+                _logger.Information("Text committed via Wayland IME ({Length} chars)", text.Length);
+            else
+                _logger.Warning("Wayland IME commit interrupted, text may be partially inserted");
+            tcs.TrySetResult(success);
         }
         catch (Exception ex)
         {
             _logger.Error(ex, "Failed to commit text via Wayland IME");
             tcs.TrySetResult(false);
         }
+    }
+
+    internal static bool TryCommitChunks(string text, Func<ReadOnlySpan<byte>, bool> commit)
+    {
+        // zwp_input_method_v2.commit_string allows 4000 UTF-8 bytes plus the C terminator.
+        const int maxBytes = 4000;
+        Span<byte> buffer = stackalloc byte[maxBytes + 1];
+        var remaining = text.AsSpan();
+        do
+        {
+            // FromUtf16 stops before a Unicode scalar that won't fit in the destination.
+            Utf8.FromUtf16(remaining, buffer[..maxBytes], out var charsRead, out var bytesWritten);
+            buffer[bytesWritten] = 0;
+            if (!commit(buffer[..(bytesWritten + 1)])) return false;
+            remaining = remaining[charsRead..];
+        } while (!remaining.IsEmpty);
+
+        return true;
+    }
+
+    private unsafe bool TryCommitChunk(ReadOnlySpan<byte> chunk)
+    {
+        fixed (byte* p = chunk)
+        {
+            var arg = new WlArgument { s = (IntPtr)p };
+            _lib!.ProxyMarshalArray(_imProxy, 0, &arg); // commit_string
+        }
+
+        var serial = new WlArgument { u = _serial };
+        _lib!.ProxyMarshalArray(_imProxy, 3, &serial); // commit
+
+        // Flush and process errors and updated serials before sending more or reporting success.
+        return TryRoundtrip();
     }
 
     private void FailPending(string reason)
