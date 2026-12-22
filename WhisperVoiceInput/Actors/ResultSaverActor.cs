@@ -72,11 +72,17 @@ public class ResultSaverActor : ReceiveActor
                 await TypeWithWtypeAsync(text);
                 break;
             case ResultOutputType.WaylandInputMethod:
-                var committed = await _waylandClient.CommitTextAsync(text);
-                var runFallback = !committed || _settings.WaylandImeAlwaysRunFallback;
+                var result = await _waylandClient.CommitTextAsync(text);
+                var runFallback = result != WaylandCommitResult.Committed || _settings.WaylandImeAlwaysRunFallback;
                 if (runFallback)
                 {
                     var fallback = fallbackType ?? ResultOutputType.None;
+                    if (result == WaylandCommitResult.PossiblyPartial &&
+                        fallback is ResultOutputType.WtypeType or ResultOutputType.YdotoolType)
+                    {
+                        _logger.Warning("Skipping {Fallback} to avoid repeating partially inserted text", fallback);
+                        break;
+                    }
                     if (fallback != ResultOutputType.WaylandInputMethod)
                         await DispatchOutputAsync(text, fallback);
                 }

@@ -234,6 +234,10 @@ Choose your preferred output method:
 - Wayland IME — direct text insertion via the `zwp_input_method_v2` protocol. Works on wlroots-based compositors (sway, niri, Hyprland). When IME commit is not possible (no focused text field, unsupported compositor), the app uses a configurable fallback method. The fallback defaults to `wl-copy` and can be changed in the UI to any other output method (including None). An optional "Also run fallback on success" checkbox makes the fallback execute unconditionally — useful for keeping text in the clipboard for later reuse even when IME insertion succeeds.
 - None (do nothing — skip output entirely; useful when a completion hook handles the result)
 
+On Linux Wayland, **Restart Wayland IME** in the tray reconnects the input method without losing the recording retained for Reprocess. The command is enabled while idle with **Insert via Wayland IME** selected.
+
+After a connection loss, if the replacement connection has never received a text field activation, the next dictation tries one fresh connection and waits up to 400 ms for activation. Automatic recovery is limited to once every 30 seconds. An ordinary unfocused field uses the configured fallback directly. If delivery may already have started, clipboard fallback can still copy the full text, but simulated typing is skipped to avoid duplicates.
+
 ### Post-Processing (optional)
 
 - Enable to improve transcriptions via Microsoft.Extensions.AI

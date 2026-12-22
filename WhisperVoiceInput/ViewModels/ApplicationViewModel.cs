@@ -117,7 +117,10 @@ public class ApplicationViewModel : ViewModelBase
 
     public bool IsReprocessVisible => _mainWindowViewModel.KeepLastRecordingInput;
 
+    public bool IsWaylandImeRestartVisible { get; }
+
     // Commands
+    public ReactiveCommand<Unit, Unit> RestartWaylandImeCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleRecordingCommand { get; }
     public ReactiveCommand<Unit, Unit> CancelCommand { get; }
     public ReactiveCommand<Unit, Unit> ReprocessCommand { get; }
@@ -135,7 +138,8 @@ public class ApplicationViewModel : ViewModelBase
         IClipboardService clipboardService, 
         IGlobalHotkeyService globalHotkeyService,
         ILogBufferService logBufferService,
-        ISettingsService? settingsService = null)
+        ISettingsService? settingsService = null,
+        IWaylandInputMethodClient? waylandClient = null)
     {
         _lifetime = lifetime;
         _logger = logger.ForContext<ApplicationViewModel>();
@@ -220,6 +224,15 @@ public class ApplicationViewModel : ViewModelBase
             _pipelineController.Reprocess();
         }, canReprocess);
         
+        IsWaylandImeRestartVisible = waylandClient != null;
+        var canRestartIme = this.WhenAnyValue(x => x.IsPipelineBusy, x => x._mainWindowViewModel.OutputTypeInput,
+            (busy, output) => IsWaylandImeRestartVisible && !busy && output == ResultOutputType.WaylandInputMethod);
+        RestartWaylandImeCommand = ReactiveCommand.Create(() =>
+        {
+            if (!IsPipelineBusy && _mainWindowViewModel.OutputTypeInput == ResultOutputType.WaylandInputMethod)
+                waylandClient?.Restart();
+        }, canRestartIme);
+
         // Initialize commands
         ShowSettingsCommand = ReactiveCommand.Create(ToggleSettingsWindow);
         ShowSettingsCommand.ThrownExceptions.Subscribe(ex =>
@@ -704,5 +717,6 @@ public class ApplicationViewModel : ViewModelBase
         _tooltipText.Dispose();
         CancelCommand.Dispose();
         ReprocessCommand.Dispose();
+        RestartWaylandImeCommand.Dispose();
     }
 }

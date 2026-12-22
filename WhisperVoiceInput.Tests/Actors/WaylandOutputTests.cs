@@ -33,7 +33,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void ResultSaverActor_WaylandInputMethod_CommitsViaWayland_WhenCommitSucceeds()
     {
-        _waylandClient.CommitResult = true;
+        _waylandClient.CommitResult = WaylandCommitResult.Committed;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with { OutputType = ResultOutputType.WaylandInputMethod };
@@ -46,10 +46,11 @@ public class WaylandOutputTests : AkkaTestBase
         Assert.That(_waylandClient.CommitCallCount, Is.EqualTo(1));
     }
 
-    [Test]
-    public void ResultSaverActor_WaylandInputMethod_FallsBackToClipboard_WhenCommitFails()
+    [TestCase(WaylandCommitResult.NotSent)]
+    [TestCase(WaylandCommitResult.PossiblyPartial)]
+    public void Should_Fall_Back_To_Clipboard_When_Commit_Fails(WaylandCommitResult result)
     {
-        _waylandClient.CommitResult = false;
+        _waylandClient.CommitResult = result;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with
@@ -70,7 +71,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void ResultSaverActor_WaylandInputMethod_UsesDefaultFallback_WhenFallbackIsWaylandInputMethod()
     {
-        _waylandClient.CommitResult = false;
+        _waylandClient.CommitResult = WaylandCommitResult.NotSent;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with
@@ -91,7 +92,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void ResultSaverActor_WaylandInputMethod_SkipsOutput_WhenFallbackIsNone()
     {
-        _waylandClient.CommitResult = false;
+        _waylandClient.CommitResult = WaylandCommitResult.NotSent;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with
@@ -112,7 +113,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void ResultSaverActor_WaylandInputMethod_AlsoRunsFallback_WhenAlwaysRunFallbackEnabled()
     {
-        _waylandClient.CommitResult = true;
+        _waylandClient.CommitResult = WaylandCommitResult.Committed;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with
@@ -135,7 +136,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void ResultSaverActor_WaylandInputMethod_DoesNotRunFallbackOnSuccess_WhenAlwaysRunFallbackDisabled()
     {
-        _waylandClient.CommitResult = true;
+        _waylandClient.CommitResult = WaylandCommitResult.Committed;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with
@@ -157,7 +158,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void ResultSaverActor_WaylandInputMethod_AlwaysRunFallback_StillFallsBack_WhenCommitFails()
     {
-        _waylandClient.CommitResult = false;
+        _waylandClient.CommitResult = WaylandCommitResult.NotSent;
 
         var parentProbe = CreateTestProbe();
         var settings = TestSettings with
@@ -179,7 +180,7 @@ public class WaylandOutputTests : AkkaTestBase
     [Test]
     public void FullPipeline_WaylandInputMethod_DeliversTextToResultSaver()
     {
-        _waylandClient.CommitResult = true;
+        _waylandClient.CommitResult = WaylandCommitResult.Committed;
 
         var mockPropsFactory = new TestActorPropsFactory(this);
         var settings = TestSettings with { OutputType = ResultOutputType.WaylandInputMethod };

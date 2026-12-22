@@ -36,6 +36,10 @@
                             Icon="/Assets/reprocess.png"
                             IsVisible="{Binding IsReprocessVisible}"
                             Command="{Binding ReprocessCommand}"/>
+                        <NativeMenuItem
+                            Header="Restart Wayland IME"
+                            IsVisible="{Binding IsWaylandImeRestartVisible, FallbackValue=False}"
+                            Command="{Binding RestartWaylandImeCommand}"/>
                         <NativeMenuItemSeparator/>
                         <NativeMenuItem
                             Header="{Binding ConnectionMenuHeader}"

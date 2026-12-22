@@ -192,4 +192,24 @@ internal static unsafe class WlMem
         };
         return ptr;
     }
+
+    public static void FreeInterface(IntPtr ptr)
+    {
+        if (ptr == IntPtr.Zero) return;
+        var iface = (WlInterface*)ptr;
+        FreeMessages((WlMessage*)iface->methods, iface->method_count);
+        FreeMessages((WlMessage*)iface->events, iface->event_count);
+        Marshal.FreeHGlobal(iface->name);
+        Marshal.FreeHGlobal(ptr);
+    }
+
+    private static void FreeMessages(WlMessage* messages, int count)
+    {
+        for (var i = 0; i < count; i++)
+        {
+            Marshal.FreeHGlobal(messages[i].name);
+            Marshal.FreeHGlobal(messages[i].signature);
+        }
+        Marshal.FreeHGlobal((IntPtr)messages);
+    }
 }

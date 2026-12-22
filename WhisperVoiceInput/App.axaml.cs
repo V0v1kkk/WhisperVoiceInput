@@ -140,7 +140,8 @@ public partial class App : Application
                 _clipboardService as IClipboardService,
                 _globalHotkeyService as IGlobalHotkeyService,
                 (_inMemoryLogBuffer as ILogBufferService)!,
-                _settingsService);
+                _settingsService,
+                OperatingSystem.IsLinux() && DisplayServerDetector.IsWayland() ? _waylandClient : null);
             DataContext = applicationViewModel;
             
             desktop.Exit += (_, _) =>

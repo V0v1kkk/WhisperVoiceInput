@@ -163,7 +163,39 @@ public class ApplicationViewModelTests
         _pipelineControllerMock.Verify(c => c.Reprocess(), Times.Once);
     }
 
-    private ApplicationViewModel CreateViewModel()
+    [AvaloniaTest]
+    public void Should_Hide_Ime_Restart_Outside_Wayland_Even_When_Ime_Is_Configured()
+    {
+        _mainWindowViewModel.OutputTypeInput = ResultOutputType.WaylandInputMethod;
+        _viewModel.IsWaylandImeRestartVisible.Should().BeFalse();
+        _viewModel.RestartWaylandImeCommand.CanExecute.FirstAsync().Wait().Should().BeFalse();
+    }
+
+    [AvaloniaTest]
+    public void Should_Restart_Only_Ime_While_Idle_And_Keep_Reprocess_Available()
+    {
+        var client = new Mock<IWaylandInputMethodClient>();
+        using var vm = CreateViewModel(client.Object);
+        vm.IsWaylandImeRestartVisible.Should().BeTrue();
+        vm.RestartWaylandImeCommand.CanExecute.FirstAsync().Wait().Should().BeFalse();
+        _mainWindowViewModel.OutputTypeInput = ResultOutputType.WaylandInputMethod;
+        _mainWindowViewModel.KeepLastRecordingInput = true;
+        EmitReprocessAvailable(true);
+        EmitState(AppState.Recording);
+        vm.RestartWaylandImeCommand.CanExecute.FirstAsync().Wait().Should().BeFalse();
+        EmitState(AppState.Idle);
+        vm.RestartWaylandImeCommand.CanExecute.FirstAsync().Wait().Should().BeTrue();
+        vm.RestartWaylandImeCommand.Execute().Subscribe();
+        DrainUiThread();
+
+        client.Verify(x => x.Restart(), Times.Once);
+        client.VerifyNoOtherCalls();
+        _pipelineControllerMock.VerifyNoOtherCalls();
+        vm.ReprocessCommand.CanExecute.FirstAsync().Wait().Should().BeTrue();
+        _mainWindowViewModel.OutputTypeInput.Should().Be(ResultOutputType.WaylandInputMethod);
+    }
+
+    private ApplicationViewModel CreateViewModel(IWaylandInputMethodClient? client = null)
     {
         var logger = new LoggerConfiguration()
             .MinimumLevel.Fatal()
@@ -178,7 +210,7 @@ public class ApplicationViewModelTests
             _stateObservableFactoryMock.Object,
             _clipboardServiceMock.Object,
             _globalHotkeyServiceMock.Object,
-            _logBufferServiceMock.Object);
+            _logBufferServiceMock.Object, waylandClient: client);
     }
 
     private void EmitState(AppState state)

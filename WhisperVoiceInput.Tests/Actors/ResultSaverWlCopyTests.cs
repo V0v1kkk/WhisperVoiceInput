@@ -1,6 +1,7 @@
 using Akka.Actor;
 using FluentAssertions;
 using NUnit.Framework;
+using WhisperVoiceInput.Abstractions;
 using WhisperVoiceInput.Actors;
 using WhisperVoiceInput.Helpers;
 using WhisperVoiceInput.Messages;
@@ -72,10 +73,31 @@ public class ResultSaverWlCopyTests : AkkaTestBase
         AssertCopied("Результат\nЗначение -5\n", ResultOutputType.WaylandInputMethod);
     }
 
+    [TestCase(ResultOutputType.WtypeType, "wtype")]
+    [TestCase(ResultOutputType.YdotoolType, "ydotool")]
+    public void Should_Not_Type_Again_After_Possibly_Partial_Commit(ResultOutputType fallback, string executable)
+    {
+        File.Copy(Path.Combine(_directory, "wl-copy"), Path.Combine(_directory, executable));
+        var parent = CreateTestProbe();
+        var client = new MockWaylandInputMethodClient { CommitResult = WaylandCommitResult.PossiblyPartial };
+        var settings = TestSettings with
+        {
+            OutputType = ResultOutputType.WaylandInputMethod,
+            WaylandImeFallbackType = fallback
+        };
+        var actor = parent.ChildActorOf(Props.Create(() => new ResultSaverActor(
+            settings, Logger, new MockClipboardService(), client)));
+
+        actor.Tell(new ResultAvailableEvent("already started"));
+        parent.ExpectMsg<ResultSavedEvent>();
+        File.Exists(ArgumentCountPath).Should().BeFalse();
+        client.CommitCallCount.Should().Be(1);
+    }
+
     private void AssertCopied(string text, ResultOutputType outputType)
     {
         var parentProbe = CreateTestProbe();
-        var waylandClient = new MockWaylandInputMethodClient { CommitResult = true };
+        var waylandClient = new MockWaylandInputMethodClient { CommitResult = WaylandCommitResult.Committed };
         var settings = TestSettings with
         {
             OutputType = outputType,

@@ -3,6 +3,8 @@ using System.Threading.Tasks;
 
 namespace WhisperVoiceInput.Abstractions;
 
+public enum WaylandCommitResult { NotSent, Committed, PossiblyPartial }
+
 public interface IWaylandInputMethodClient : IDisposable
 {
     /// <summary>
@@ -28,9 +30,12 @@ public interface IWaylandInputMethodClient : IDisposable
     /// </summary>
     void Stop();
 
+    /// <summary>Recreate the connection on the IME thread without restarting the pipeline.</summary>
+    void Restart();
+
     /// <summary>
     /// Attempt to commit text via the Wayland IME protocol.
-    /// Returns true if the text was committed, false if not available or no active text field.
+    /// Only NotSent guarantees that no part of the text was sent.
     /// </summary>
-    Task<bool> CommitTextAsync(string text);
+    Task<WaylandCommitResult> CommitTextAsync(string text);
 }
